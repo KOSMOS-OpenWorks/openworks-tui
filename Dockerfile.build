@@ -1,0 +1,18 @@
+FROM docker.io/library/golang:1.23-alpine AS builder
+
+RUN apk add --no-cache git zip
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+RUN GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o /out/openworks-tui-linux-amd64 . && \
+    GOOS=windows GOARCH=amd64 go build -ldflags "-s -w" -o /out/openworks-tui-windows-amd64.exe . && \
+    cd /out && \
+    zip openworks-tui-linux-amd64.zip openworks-tui-linux-amd64 && \
+    zip openworks-tui-windows-amd64.zip openworks-tui-windows-amd64.exe
+
+FROM scratch
+COPY --from=builder /out/*.zip /
