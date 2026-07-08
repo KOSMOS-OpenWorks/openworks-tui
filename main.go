@@ -18,9 +18,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Usage: set OPENWORKS_URL, OPENWORKS_USER, OPENWORKS_TOKEN")
 		fmt.Fprintln(os.Stderr, "")
 		fmt.Fprintln(os.Stderr, "Example:")
-		fmt.Fprintln(os.Stderr, "  export OPENWORKS_URL=https://cloud.xwork.cloud")
-		fmt.Fprintln(os.Stderr, "  export OPENWORKS_USER=flash")
-		fmt.Fprintln(os.Stderr, "  export OPENWORKS_TOKEN='submitter shimmy kerchief vixen dizziness plaster'")
+		fmt.Fprintln(os.Stderr, "  export OPENWORKS_URL=https://cloud.example.com")
+		fmt.Fprintln(os.Stderr, "  export OPENWORKS_USER=admin")
+		fmt.Fprintln(os.Stderr, "  export OPENWORKS_TOKEN='your app-token passphrase'")
 		fmt.Fprintln(os.Stderr, "  openworks-tui")
 		os.Exit(1)
 	}
