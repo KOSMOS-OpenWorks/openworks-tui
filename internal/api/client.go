@@ -54,6 +54,13 @@ type Job struct {
 	Error      string `json:"error"`
 }
 
+type AppToken struct {
+	Token      string `json:"token"`
+	Label      string `json:"label"`
+	Expiration string `json:"expiration_date"`
+	Created    string `json:"created_date"`
+}
+
 type Matrix map[string]map[string]int
 
 func (c *Client) do(method, path string, body interface{}) ([]byte, error) {
@@ -122,6 +129,29 @@ func (c *Client) SetMatrix(m Matrix) error {
 
 func (c *Client) DeleteWorker(id string) error {
 	_, err := c.do("DELETE", "/api/v0/jobs/matrix/workers/"+id, nil)
+	return err
+}
+
+func (c *Client) GetTokens() ([]AppToken, error) {
+	data, err := c.do("GET", "/auth-app/tokens", nil)
+	if err != nil {
+		return nil, err
+	}
+	var tokens []AppToken
+	return tokens, json.Unmarshal(data, &tokens)
+}
+
+func (c *Client) CreateToken(label, expiry string) (*AppToken, error) {
+	data, err := c.do("POST", "/auth-app/tokens?label="+label+"&expiry="+expiry, nil)
+	if err != nil {
+		return nil, err
+	}
+	var token AppToken
+	return &token, json.Unmarshal(data, &token)
+}
+
+func (c *Client) DeleteToken(tokenStr string) error {
+	_, err := c.do("DELETE", "/auth-app/tokens?token="+tokenStr, nil)
 	return err
 }
 
