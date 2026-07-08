@@ -8,26 +8,17 @@ PACKAGE="openworks-tui"
 
 echo "=== Build openworks-tui ==="
 
-# Build binaries via container (Go not required on host)
+# Build binaries via Dockerfile (Go not required on host).
+# Uses buildah bud or podman build — both work inside the build-worker container.
 if command -v buildah &>/dev/null; then
-    BUILD_CTR=$(buildah from golang:1.23-alpine)
-    buildah run "$BUILD_CTR" apk add --no-cache git zip
-    buildah copy "$BUILD_CTR" "$SCRIPT_DIR" /src
-    buildah config --workingdir /src "$BUILD_CTR"
-    buildah run "$BUILD_CTR" sh -c '
-        go mod download &&
-        GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o /out/openworks-tui-linux-amd64 . &&
-        GOOS=windows GOARCH=amd64 go build -ldflags "-s -w" -o /out/openworks-tui-windows-amd64.exe . &&
-        cd /out &&
-        zip openworks-tui-linux-amd64.zip openworks-tui-linux-amd64 &&
-        zip openworks-tui-windows-amd64.zip openworks-tui-windows-amd64.exe
-    '
-    MNT=$(buildah mount "$BUILD_CTR")
+    buildah bud --network=host --security-opt label=disable \
+        -f Dockerfile.build -t openworks-tui-build "$SCRIPT_DIR"
+    CTR=$(buildah from openworks-tui-build)
+    MNT=$(buildah mount "$CTR")
     mkdir -p "$SCRIPT_DIR/dist"
-    cp "$MNT"/out/*.zip "$SCRIPT_DIR/dist/"
-    buildah rm "$BUILD_CTR"
+    cp "$MNT"/*.zip "$SCRIPT_DIR/dist/"
+    buildah rm "$CTR"
 else
-    # Fallback: podman multi-stage build, extract from image
     podman build --network=host -f Dockerfile.build -t openworks-tui-build "$SCRIPT_DIR"
     CTR=$(podman create openworks-tui-build)
     mkdir -p "$SCRIPT_DIR/dist"
