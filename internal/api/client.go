@@ -63,6 +63,29 @@ type AppToken struct {
 
 type Matrix map[string]map[string]int
 
+// Store API types (optional, XIS-only — 404 on OpenCloud)
+type StoreInfo struct {
+	Type   string `json:"type"`
+	DSN    string `json:"dsn,omitempty"`
+	Status string `json:"status"`
+}
+
+type StoreJob struct {
+	JID       int64  `json:"jid"`
+	ServiceID int    `json:"serviceId"`
+	Parameter string `json:"parameter"`
+	State     int    `json:"state"`
+	Priority  int    `json:"priority"`
+	Result    string `json:"result,omitempty"`
+	StartTime string `json:"startTime,omitempty"`
+}
+
+type StoreService struct {
+	ServiceID   int    `json:"serviceId"`
+	Description string `json:"description"`
+	BasePrio    int    `json:"basePrio"`
+}
+
 func (c *Client) do(method, path string, body interface{}) ([]byte, error) {
 	var r io.Reader
 	if body != nil {
@@ -153,6 +176,52 @@ func (c *Client) CreateToken(label, expiry string) (*AppToken, error) {
 func (c *Client) DeleteToken(tokenStr string) error {
 	_, err := c.do("DELETE", "/auth-app/tokens?token="+tokenStr, nil)
 	return err
+}
+
+// Store API (optional — returns error on OpenCloud)
+
+func (c *Client) GetStoreInfo() (*StoreInfo, error) {
+	data, err := c.do("GET", "/api/v0/store/info", nil)
+	if err != nil {
+		return nil, err
+	}
+	var info StoreInfo
+	return &info, json.Unmarshal(data, &info)
+}
+
+func (c *Client) GetStoreJobs() ([]StoreJob, error) {
+	data, err := c.do("GET", "/api/v0/store/jobs", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp struct{ Jobs []StoreJob `json:"jobs"` }
+	return resp.Jobs, json.Unmarshal(data, &resp)
+}
+
+func (c *Client) InjectStoreJob(serviceID int, parameter string) (int64, error) {
+	data, err := c.do("POST", "/api/v0/store/jobs", map[string]any{
+		"service_id": serviceID,
+		"parameter":  parameter,
+	})
+	if err != nil {
+		return 0, err
+	}
+	var resp struct{ JID int64 `json:"jid"` }
+	return resp.JID, json.Unmarshal(data, &resp)
+}
+
+func (c *Client) ResetStoreJob(jid int64) error {
+	_, err := c.do("POST", fmt.Sprintf("/api/v0/store/jobs/%d/reset", jid), nil)
+	return err
+}
+
+func (c *Client) GetStoreServices() ([]StoreService, error) {
+	data, err := c.do("GET", "/api/v0/store/services", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp struct{ Services []StoreService `json:"services"` }
+	return resp.Services, json.Unmarshal(data, &resp)
 }
 
 func (c *Client) GetJobs() ([]Job, error) {

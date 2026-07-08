@@ -23,6 +23,7 @@ var (
 	tabInactive   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	inputStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("14"))
 	dimStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	warnStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
 )
 
 type tab int
@@ -31,6 +32,7 @@ const (
 	tabMatrix tab = iota
 	tabJobs
 	tabTokens
+	tabStore
 )
 
 type inputMode int
@@ -39,27 +41,38 @@ const (
 	inputNone inputMode = iota
 	inputTokenLabel
 	inputTokenExpiry
+	inputStoreServiceID
+	inputStoreParam
 )
 
 type Model struct {
 	client    *api.Client
 	tab       tab
+	tabCount  int // 3 or 4 (store available?)
 	workers   []api.Worker
 	pipelines []api.Pipeline
 	matrix    api.Matrix
 	jobs      []api.Job
 	tokens    []api.AppToken
 
+	// Store tab
+	storeAvail    bool
+	storeInfo     *api.StoreInfo
+	storeJobs     []api.StoreJob
+	storeServices []api.StoreService
+
 	cursorRow int
 	cursorCol int
 	jobTypes  []string
 	workerIDs []string
 
-	// Input mode for token creation
+	// Input mode
 	input       inputMode
 	inputLabel  string
 	inputExpiry string
-	createdToken string // passphrase shown once after creation
+	inputSvcID  string
+	inputParam  string
+	createdToken string
 
 	dirty   bool
 	message string
@@ -76,6 +89,9 @@ type dataMsg struct {
 	matrix    api.Matrix
 	jobs      []api.Job
 	tokens    []api.AppToken
+	storeInfo *api.StoreInfo
+	storeJobs []api.StoreJob
+	storeSvcs []api.StoreService
 	err       error
 }
 type saveMsg struct{ err error }
@@ -84,9 +100,14 @@ type tokenCreatedMsg struct {
 	err   error
 }
 type tokenDeletedMsg struct{ err error }
+type storeInjectMsg struct {
+	jid int64
+	err error
+}
+type storeResetMsg struct{ err error }
 
 func NewModel(client *api.Client) Model {
-	return Model{client: client, matrix: make(api.Matrix)}
+	return Model{client: client, matrix: make(api.Matrix), tabCount: 3}
 }
 
 func (m Model) Init() tea.Cmd {
@@ -104,7 +125,23 @@ func fetchData(c *api.Client) tea.Cmd {
 		matrix, _ := c.GetMatrix()
 		jobs, _ := c.GetJobs()
 		tokens, err := c.GetTokens()
-		return dataMsg{workers: workers, pipelines: pipelines, matrix: matrix, jobs: jobs, tokens: tokens, err: err}
+
+		// Store (optional — 404 on OpenCloud)
+		var storeInfo *api.StoreInfo
+		var storeJobs []api.StoreJob
+		var storeSvcs []api.StoreService
+		if info, e := c.GetStoreInfo(); e == nil {
+			storeInfo = info
+			storeJobs, _ = c.GetStoreJobs()
+			storeSvcs, _ = c.GetStoreServices()
+		}
+
+		return dataMsg{
+			workers: workers, pipelines: pipelines, matrix: matrix,
+			jobs: jobs, tokens: tokens,
+			storeInfo: storeInfo, storeJobs: storeJobs, storeSvcs: storeSvcs,
+			err: err,
+		}
 	}
 }
 
@@ -139,6 +176,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.tokens != nil {
 			m.tokens = msg.tokens
 		}
+		if msg.storeInfo != nil {
+			m.storeAvail = true
+			m.storeInfo = msg.storeInfo
+			m.storeJobs = msg.storeJobs
+			m.storeServices = msg.storeSvcs
+			m.tabCount = 4
+		}
 	case saveMsg:
 		if msg.err != nil {
 			m.message = "Save failed: " + msg.err.Error()
@@ -161,6 +205,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.message = "Delete failed: " + msg.err.Error()
 		} else {
 			m.message = "Token deleted"
+		}
+		m.msgTime = time.Now()
+		return m, fetchData(m.client)
+	case storeInjectMsg:
+		if msg.err != nil {
+			m.message = "Inject failed: " + msg.err.Error()
+		} else {
+			m.message = fmt.Sprintf("Job injected (jid=%d)", msg.jid)
+		}
+		m.msgTime = time.Now()
+		return m, fetchData(m.client)
+	case storeResetMsg:
+		if msg.err != nil {
+			m.message = "Reset failed: " + msg.err.Error()
+		} else {
+			m.message = "Job reset to NEW"
 		}
 		m.msgTime = time.Now()
 		return m, fetchData(m.client)
@@ -204,7 +264,7 @@ func (m *Model) rebuildWorkerIDs() {
 	m.workerIDs = ids
 }
 
-// --- Input mode (token creation) ---
+// --- Input mode ---
 
 func (m Model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
@@ -212,19 +272,21 @@ func (m Model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.input = inputNone
 		m.inputLabel = ""
 		m.inputExpiry = ""
+		m.inputSvcID = ""
+		m.inputParam = ""
 	case "enter":
-		if m.input == inputTokenLabel {
+		switch m.input {
+		case inputTokenLabel:
 			if m.inputLabel == "" {
 				return m, nil
 			}
 			m.input = inputTokenExpiry
 			m.inputExpiry = "720h"
-		} else if m.input == inputTokenExpiry {
+		case inputTokenExpiry:
 			if m.inputExpiry == "" {
 				return m, nil
 			}
-			label := m.inputLabel
-			expiry := m.inputExpiry
+			label, expiry := m.inputLabel, m.inputExpiry
 			m.input = inputNone
 			m.inputLabel = ""
 			m.inputExpiry = ""
@@ -232,24 +294,59 @@ func (m Model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				t, err := m.client.CreateToken(label, expiry)
 				return tokenCreatedMsg{token: t, err: err}
 			}
+		case inputStoreServiceID:
+			if m.inputSvcID == "" {
+				return m, nil
+			}
+			m.input = inputStoreParam
+			m.inputParam = ""
+		case inputStoreParam:
+			svcID := m.inputSvcID
+			param := m.inputParam
+			m.input = inputNone
+			m.inputSvcID = ""
+			m.inputParam = ""
+			return m, func() tea.Msg {
+				id := 1
+				fmt.Sscanf(svcID, "%d", &id)
+				jid, err := m.client.InjectStoreJob(id, param)
+				return storeInjectMsg{jid: jid, err: err}
+			}
 		}
 	case "backspace":
-		if m.input == inputTokenLabel && len(m.inputLabel) > 0 {
-			m.inputLabel = m.inputLabel[:len(m.inputLabel)-1]
-		} else if m.input == inputTokenExpiry && len(m.inputExpiry) > 0 {
-			m.inputExpiry = m.inputExpiry[:len(m.inputExpiry)-1]
+		switch m.input {
+		case inputTokenLabel:
+			m.inputLabel = backspace(m.inputLabel)
+		case inputTokenExpiry:
+			m.inputExpiry = backspace(m.inputExpiry)
+		case inputStoreServiceID:
+			m.inputSvcID = backspace(m.inputSvcID)
+		case inputStoreParam:
+			m.inputParam = backspace(m.inputParam)
 		}
 	default:
 		ch := msg.String()
 		if len(ch) == 1 {
-			if m.input == inputTokenLabel {
+			switch m.input {
+			case inputTokenLabel:
 				m.inputLabel += ch
-			} else if m.input == inputTokenExpiry {
+			case inputTokenExpiry:
 				m.inputExpiry += ch
+			case inputStoreServiceID:
+				m.inputSvcID += ch
+			case inputStoreParam:
+				m.inputParam += ch
 			}
 		}
 	}
 	return m, nil
+}
+
+func backspace(s string) string {
+	if len(s) > 0 {
+		return s[:len(s)-1]
+	}
+	return s
 }
 
 // --- Normal key handling ---
@@ -259,7 +356,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "q", "ctrl+c":
 		return m, tea.Quit
 	case "tab":
-		m.tab = (m.tab + 1) % 3
+		m.tab = (m.tab + 1) % tab(m.tabCount)
 		m.cursorRow = 0
 		m.cursorCol = 0
 		m.createdToken = ""
@@ -274,6 +371,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.tab = tabTokens
 		m.cursorRow = 0
 		m.createdToken = ""
+	case "4":
+		if m.storeAvail {
+			m.tab = tabStore
+			m.cursorRow = 0
+		}
 	case "up", "k":
 		if m.cursorRow > 0 {
 			m.cursorRow--
@@ -311,6 +413,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.inputLabel = ""
 			m.inputExpiry = ""
 			m.createdToken = ""
+		} else if m.tab == tabStore {
+			m.input = inputStoreServiceID
+			m.inputSvcID = ""
+			m.inputParam = ""
+		}
+	case "x":
+		if m.tab == tabStore {
+			return m, m.resetSelectedStoreJob()
 		}
 	case "r":
 		return m, fetchData(m.client)
@@ -357,6 +467,16 @@ func (m Model) deleteSelectedToken() tea.Cmd {
 	token := m.tokens[m.cursorRow].Token
 	return func() tea.Msg {
 		return tokenDeletedMsg{err: m.client.DeleteToken(token)}
+	}
+}
+
+func (m Model) resetSelectedStoreJob() tea.Cmd {
+	if m.cursorRow >= len(m.storeJobs) {
+		return nil
+	}
+	jid := m.storeJobs[m.cursorRow].JID
+	return func() tea.Msg {
+		return storeResetMsg{err: m.client.ResetStoreJob(jid)}
 	}
 }
 
@@ -412,6 +532,8 @@ func (m Model) maxRows() int {
 		return len(m.jobs)
 	case tabTokens:
 		return len(m.tokens)
+	case tabStore:
+		return len(m.storeJobs)
 	}
 	return 0
 }
@@ -421,17 +543,36 @@ func (m Model) maxRows() int {
 func (m Model) View() string {
 	var b strings.Builder
 
-	t1, t2, t3 := tabInactive, tabInactive, tabInactive
-	switch m.tab {
-	case tabMatrix:
-		t1 = tabActive
-	case tabJobs:
-		t2 = tabActive
-	case tabTokens:
-		t3 = tabActive
+	// Tab bar
+	tabs := []struct {
+		key   string
+		label string
+		t     tab
+	}{
+		{"1", "Matrix", tabMatrix},
+		{"2", "Jobs", tabJobs},
+		{"3", "Tokens", tabTokens},
 	}
-	fmt.Fprintf(&b, " %s  %s  %s\n\n",
-		t1.Render("[1] Matrix"), t2.Render("[2] Jobs"), t3.Render("[3] Tokens"))
+	if m.storeAvail {
+		tabs = append(tabs, struct {
+			key   string
+			label string
+			t     tab
+		}{"4", "Store", tabStore})
+	}
+
+	for i, t := range tabs {
+		style := tabInactive
+		if t.t == m.tab {
+			style = tabActive
+		}
+		if i > 0 {
+			b.WriteString("  ")
+		}
+		b.WriteString(" ")
+		b.WriteString(style.Render(fmt.Sprintf("[%s] %s", t.key, t.label)))
+	}
+	b.WriteString("\n\n")
 
 	switch m.tab {
 	case tabMatrix:
@@ -440,6 +581,8 @@ func (m Model) View() string {
 		b.WriteString(m.viewJobs())
 	case tabTokens:
 		b.WriteString(m.viewTokens())
+	case tabStore:
+		b.WriteString(m.viewStore())
 	}
 
 	// Status bar
@@ -467,8 +610,10 @@ func (m Model) View() string {
 		keys = " r:refresh"
 	case tabTokens:
 		keys = " n:new  d:delete  r:refresh"
+	case tabStore:
+		keys = " n:inject  x:reset  r:refresh"
 	}
-	b.WriteString(statusBar.Render(" tab/1-3:switch  hjkl:move" + keys + "  q:quit"))
+	b.WriteString(statusBar.Render(" tab/1-4:switch  hjkl:move" + keys + "  q:quit"))
 
 	return b.String()
 }
@@ -481,7 +626,6 @@ func (m Model) viewMatrix() string {
 	var b strings.Builder
 	colW := 14
 
-	// Header
 	b.WriteString(headerStyle.Render(pad("  Pipeline", 24)))
 	for _, wid := range m.workerIDs {
 		label := wid
@@ -497,7 +641,6 @@ func (m Model) viewMatrix() string {
 	}
 	b.WriteString("\n")
 
-	// Rows
 	for ri, jt := range m.jobTypes {
 		label := jt
 		for _, p := range m.pipelines {
@@ -592,8 +735,7 @@ func (m Model) viewJobs() string {
 func (m Model) viewTokens() string {
 	var b strings.Builder
 
-	// Input mode
-	if m.input != inputNone {
+	if m.input == inputTokenLabel || m.input == inputTokenExpiry {
 		b.WriteString("  " + inputStyle.Render("Create new token") + "\n\n")
 		labelPrompt := "  Label: "
 		if m.input == inputTokenLabel {
@@ -611,13 +753,11 @@ func (m Model) viewTokens() string {
 		return b.String()
 	}
 
-	// Show created token passphrase (once)
 	if m.createdToken != "" {
 		b.WriteString("  " + successStyle.Render("Token created! Copy this passphrase (shown only once):") + "\n")
 		b.WriteString("  " + inputStyle.Render(m.createdToken) + "\n\n")
 	}
 
-	// Token list
 	if len(m.tokens) == 0 {
 		b.WriteString("  No tokens.\n")
 		return b.String()
@@ -653,6 +793,111 @@ func (m Model) viewTokens() string {
 	}
 
 	return b.String()
+}
+
+func (m Model) viewStore() string {
+	var b strings.Builder
+
+	// Input mode for job injection
+	if m.input == inputStoreServiceID || m.input == inputStoreParam {
+		b.WriteString("  " + inputStyle.Render("Inject new job") + "\n\n")
+
+		// Show available services
+		if len(m.storeServices) > 0 {
+			b.WriteString(dimStyle.Render("  Services:"))
+			for _, s := range m.storeServices {
+				b.WriteString(dimStyle.Render(fmt.Sprintf(" %d=%s", s.ServiceID, s.Description)))
+			}
+			b.WriteString("\n")
+		}
+
+		svcPrompt := "  Service ID: "
+		if m.input == inputStoreServiceID {
+			b.WriteString(inputStyle.Render(svcPrompt) + m.inputSvcID + "_\n")
+		} else {
+			b.WriteString(dimStyle.Render(svcPrompt) + m.inputSvcID + "\n")
+		}
+		paramPrompt := "  Parameter: "
+		if m.input == inputStoreParam {
+			b.WriteString(inputStyle.Render(paramPrompt) + m.inputParam + "_\n")
+		} else {
+			b.WriteString(dimStyle.Render(paramPrompt+"(press enter)") + "\n")
+		}
+		b.WriteString("\n" + dimStyle.Render("  enter:confirm  esc:cancel") + "\n")
+		return b.String()
+	}
+
+	// Store info header
+	if m.storeInfo != nil {
+		info := fmt.Sprintf("  Backend: %s", m.storeInfo.Type)
+		if m.storeInfo.DSN != "" {
+			info += fmt.Sprintf("  DSN: %s", m.storeInfo.DSN)
+		}
+		info += fmt.Sprintf("  Status: %s", m.storeInfo.Status)
+		b.WriteString(dimStyle.Render(info) + "\n\n")
+	}
+
+	if len(m.storeJobs) == 0 {
+		b.WriteString("  No backend jobs.\n")
+		return b.String()
+	}
+
+	// Header
+	b.WriteString("  ")
+	b.WriteString(headerStyle.Render(pad("JID", 8)))
+	b.WriteString(headerStyle.Render(pad("SvcID", 7)))
+	b.WriteString(headerStyle.Render(pad("State", 10)))
+	b.WriteString(headerStyle.Render(pad("Prio", 6)))
+	b.WriteString(headerStyle.Render(pad("Parameter", 30)))
+	b.WriteString(headerStyle.Render("Result"))
+	b.WriteString("\n")
+
+	for i, j := range m.storeJobs {
+		jid := fmt.Sprintf("%d", j.JID)
+		svc := fmt.Sprintf("%d", j.ServiceID)
+		state := stateLabel(j.State)
+		prio := fmt.Sprintf("%d", j.Priority)
+		param := j.Parameter
+		if len(param) > 28 {
+			param = param[:26] + ".."
+		}
+		result := j.Result
+		if len(result) > 20 {
+			result = result[:18] + ".."
+		}
+
+		line := "  " + pad(jid, 8) + pad(svc, 7) + pad(state, 10) + pad(prio, 6) + pad(param, 30) + result
+		if i == m.cursorRow {
+			line = selectedStyle.Render(line)
+		}
+		b.WriteString(line + "\n")
+	}
+
+	return b.String()
+}
+
+func stateLabel(state int) string {
+	switch state {
+	case 0:
+		return "NEW"
+	case 1:
+		return "PRECHECK"
+	case 3:
+		return "EVT_BEGIN"
+	case 4:
+		return "RUNNING"
+	case 5:
+		return "EVT_END"
+	case -1:
+		return "SUCCESS"
+	case -2:
+		return "ERROR"
+	default:
+		if state >= 100 && state <= 320 {
+			return fmt.Sprintf("PROG %d", state)
+		}
+		return fmt.Sprintf("%d", state)
+	}
 }
 
 // === Helpers ===
