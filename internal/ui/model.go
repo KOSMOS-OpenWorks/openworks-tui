@@ -372,7 +372,6 @@ func (m Model) viewMatrix() string {
 	// Rows
 	for ri, jt := range m.jobTypes {
 		label := jt
-		// Find pipeline label
 		for _, p := range m.pipelines {
 			pjt := p.JobType
 			if pjt == "" {
@@ -387,43 +386,17 @@ func (m Model) viewMatrix() string {
 			label = label[:20] + ".."
 		}
 
-		row := fmt.Sprintf("  %-22s", label)
-		for ci, wid := range m.workerIDs {
-			cell := " "
-			offers := m.workerOffers(wid, jt)
-			allowed := m.matrix[wid] != nil && m.matrix[wid][jt] > 0
-
-			if offers {
-				if allowed {
-					cell = "[x]"
-				} else {
-					cell = "[ ]"
-				}
-			} else {
-				cell = " - "
-			}
-
-			// Pad
-			cellStr := fmt.Sprintf(" %-*s", colW-1, cell)
-
-			if ri == m.cursorRow && ci == m.cursorCol {
-				cellStr = selectedStyle.Render(cellStr)
-			}
-			row += cellStr
-		}
-
+		labelStr := fmt.Sprintf("  %-22s", label)
 		if ri == m.cursorRow {
-			b.WriteString(selectedStyle.Render(fmt.Sprintf("  %-22s", label)))
+			b.WriteString(selectedStyle.Render(labelStr))
 		} else {
-			b.WriteString(fmt.Sprintf("  %-22s", label))
+			b.WriteString(labelStr)
 		}
-		for ci, wid := range m.workerIDs {
-			offers := m.workerOffers(wid, jt)
-			allowed := m.matrix[wid] != nil && m.matrix[wid][jt] > 0
 
+		for ci, wid := range m.workerIDs {
 			cell := " - "
-			if offers {
-				if allowed {
+			if m.workerOffers(wid, jt) {
+				if m.matrix[wid] != nil && m.matrix[wid][jt] > 0 {
 					cell = "[x]"
 				} else {
 					cell = "[ ]"
@@ -447,8 +420,16 @@ func (m Model) viewJobs() string {
 	}
 
 	var b strings.Builder
-	b.WriteString(headerStyle.Render(fmt.Sprintf("  %-10s %-20s %-12s %-18s %-12s %s\n",
-		"ID", "Pipeline", "Status", "Stage", "Worker", "Age")))
+
+	// Header — style each column separately to avoid ANSI width issues
+	b.WriteString("  ")
+	b.WriteString(headerStyle.Render(pad("ID", 10)))
+	b.WriteString(headerStyle.Render(pad("Pipeline", 20)))
+	b.WriteString(headerStyle.Render(pad("Status", 12)))
+	b.WriteString(headerStyle.Render(pad("Stage", 18)))
+	b.WriteString(headerStyle.Render(pad("Worker", 12)))
+	b.WriteString(headerStyle.Render("Age"))
+	b.WriteString("\n")
 
 	for i, j := range m.jobs {
 		id := j.JobID
@@ -456,25 +437,23 @@ func (m Model) viewJobs() string {
 			id = id[:8]
 		}
 		pipeline := j.Pipeline
-		if len(pipeline) > 20 {
-			pipeline = pipeline[:18] + ".."
+		if len(pipeline) > 18 {
+			pipeline = pipeline[:16] + ".."
 		}
 		stage := j.Stage
 		if j.Progress > 0 {
 			stage = fmt.Sprintf("%s %d%%", stage, j.Progress)
 		}
-		if len(stage) > 18 {
-			stage = stage[:16] + ".."
+		if len(stage) > 16 {
+			stage = stage[:14] + ".."
 		}
 		worker := j.WorkerID
-		if len(worker) > 12 {
-			worker = worker[:10] + ".."
+		if len(worker) > 10 {
+			worker = worker[:8] + ".."
 		}
-
 		age := jobAge(j.CreatedAt)
 
-		line := fmt.Sprintf("  %-10s %-20s %-12s %-18s %-12s %s",
-			id, pipeline, j.Status, stage, worker, age)
+		line := "  " + pad(id, 10) + pad(pipeline, 20) + pad(j.Status, 12) + pad(stage, 18) + pad(worker, 12) + age
 
 		if i == m.cursorRow {
 			line = selectedStyle.Render(line)
@@ -483,6 +462,13 @@ func (m Model) viewJobs() string {
 	}
 
 	return b.String()
+}
+
+func pad(s string, width int) string {
+	if len(s) >= width {
+		return s[:width]
+	}
+	return s + strings.Repeat(" ", width-len(s))
 }
 
 func jobAge(createdAt string) string {
