@@ -61,6 +61,9 @@ type Model struct {
 	storeJobs     []api.StoreJob
 	storeServices []api.StoreService
 
+	// Metrics
+	metrics map[string]int64
+
 	cursorRow int
 	cursorCol int
 	jobTypes  []string
@@ -92,6 +95,7 @@ type dataMsg struct {
 	storeInfo *api.StoreInfo
 	storeJobs []api.StoreJob
 	storeSvcs []api.StoreService
+	metrics   map[string]int64
 	err       error
 }
 type saveMsg struct{ err error }
@@ -136,10 +140,14 @@ func fetchData(c *api.Client) tea.Cmd {
 			storeSvcs, _ = c.GetStoreServices()
 		}
 
+		// Metrics (optional — 404 on OpenCloud)
+		metricsMap, _ := c.GetMetrics()
+
 		return dataMsg{
 			workers: workers, pipelines: pipelines, matrix: matrix,
 			jobs: jobs, tokens: tokens,
 			storeInfo: storeInfo, storeJobs: storeJobs, storeSvcs: storeSvcs,
+			metrics: metricsMap,
 			err: err,
 		}
 	}
@@ -182,6 +190,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.storeJobs = msg.storeJobs
 			m.storeServices = msg.storeSvcs
 			m.tabCount = 4
+		}
+		if msg.metrics != nil {
+			m.metrics = msg.metrics
 		}
 	case saveMsg:
 		if msg.err != nil {
@@ -613,6 +624,17 @@ func (m Model) View() string {
 	case tabStore:
 		keys = " n:inject  x:reset  r:refresh"
 	}
+	// Metrics line (if available)
+	if m.metrics != nil && len(m.metrics) > 0 {
+		picked := m.metrics["xis_jobs_picked_total"]
+		completed := m.metrics["xis_jobs_completed_total"]
+		failed := m.metrics["xis_jobs_failed_total"]
+		deferred := m.metrics["xis_jobs_deferred_total"]
+		b.WriteString(dimStyle.Render(fmt.Sprintf(" picked:%d completed:%d failed:%d deferred:%d",
+			picked, completed, failed, deferred)))
+		b.WriteString("\n")
+	}
+
 	b.WriteString(statusBar.Render(" tab/1-4:switch  hjkl:move" + keys + "  q:quit"))
 
 	return b.String()

@@ -155,6 +155,27 @@ func (c *Client) DeleteWorker(id string) error {
 	return err
 }
 
+// GetMetrics fetches /metrics (Prometheus text format) and parses key values.
+func (c *Client) GetMetrics() (map[string]int64, error) {
+	data, err := c.do("GET", "/metrics", nil)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]int64)
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		parts := bytes.Fields(line)
+		if len(parts) == 2 {
+			var v int64
+			fmt.Sscanf(string(parts[1]), "%d", &v)
+			result[string(parts[0])] = v
+		}
+	}
+	return result, nil
+}
+
 func (c *Client) GetTokens() ([]AppToken, error) {
 	data, err := c.do("GET", "/auth-app/tokens", nil)
 	if err != nil {
